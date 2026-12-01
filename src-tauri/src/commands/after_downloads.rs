@@ -265,6 +265,20 @@ mod lifecycle_integration_tests {
     }
 
     #[test]
+    fn telegram_export_lease_blocks_closing_until_export_finishes() {
+        let gate = WorkLifecycleGate::new();
+        // The asynchronous export owns this lease, including its optional media downloads.
+        let export_lease = gate.try_acquire().expect("Telegram export admitted");
+
+        assert_eq!(gate.active_count(), 1);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Busy(1));
+
+        drop(export_lease);
+        assert_eq!(gate.active_count(), 0);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Started);
+    }
+
+    #[test]
     fn queued_work_prevents_after_downloads_closing_even_when_no_worker_has_started() {
         let gate = WorkLifecycleGate::new();
         let statuses = [

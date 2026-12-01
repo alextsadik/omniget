@@ -277,6 +277,17 @@ fn join_error_message(command: &str, e: tokio::task::JoinError) -> String {
     }
 }
 
+fn requires_work_lease(command: &str) -> bool {
+    matches!(
+        command,
+        "telegram_download_media"
+            | "telegram_download_batch"
+            | "telegram_download_links"
+            | "telegram_download_chat"
+            | "telegram_export_chat"
+    )
+}
+
 async fn dispatch_inner(
     command: String,
     args: serde_json::Value,
@@ -284,13 +295,7 @@ async fn dispatch_inner(
     let eng = client::engine();
     let session = eng.session.clone();
     let active = eng.active.clone();
-    let mut work_lease = if matches!(
-        command.as_str(),
-        "telegram_download_media"
-            | "telegram_download_batch"
-            | "telegram_download_links"
-            | "telegram_download_chat"
-    ) {
+    let mut work_lease = if requires_work_lease(&command) {
         Some(host::acquire_work_lease().ok_or_else(|| "APP_CLOSING".to_string())?)
     } else {
         None
@@ -1457,6 +1462,7 @@ async fn dispatch_inner(
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(client::download_dir);
 
+            let export_lease = work_lease.take().ok_or("WORK_LEASE_MISSING")?;
             let export_id = events::next_id();
             let cancel = CancellationToken::new();
             active.lock().await.insert(
@@ -1464,6 +1470,9 @@ async fn dispatch_inner(
                 (format!("tg-export:{}", export_id), cancel.clone()),
             );
             tokio::spawn(async move {
+                // Keep the global work lease until the asynchronous export and its media
+                // downloads have fully completed.
+                let _work_lease = export_lease;
                 let req = client::export::ExportRequest {
                     chat_id,
                     chat_type,
@@ -1767,5 +1776,33 @@ async fn dispatch_inner(
         }
 
         _ => Err(format!("Unknown command: {}", command)),
+    }
+}
+
+#[cfg(test)]
+mod work_lease_command_tests {
+    use super::requires_work_lease;
+
+    #[test]
+    fn export_chat_requires_a_work_lease() {
+        assert!(requires_work_lease("telegram_export_chat"));
+    }
+
+    #[test]
+    fn telegram_download_commands_require_work_leases() {
+        for command in [
+            "telegram_download_media",
+            "telegram_download_batch",
+            "telegram_download_links",
+            "telegram_download_chat",
+        ] {
+            assert!(requires_work_lease(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn non_download_telegram_commands_do_not_require_work_leases() {
+        assert!(!requires_work_lease("telegram_settings_get"));
+        assert!(!requires_work_lease("telegram_export_list"));
     }
 }

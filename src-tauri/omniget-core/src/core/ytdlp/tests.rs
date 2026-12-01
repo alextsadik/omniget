@@ -455,6 +455,22 @@ fn parse_default_live_download_line() {
 }
 
 #[test]
+fn parses_default_download_percent_line() {
+    assert_eq!(
+        parse_default_download_percent_line("[download]  45.2% of 10.00MiB at 1.00MiB/s ETA 00:12"),
+        Some(45.2)
+    );
+    assert_eq!(
+        parse_default_download_percent_line("[download] Destination: video 45%.mp4"),
+        None
+    );
+    assert_eq!(
+        parse_default_download_percent_line("[download] 120.0% of 10MiB"),
+        None
+    );
+}
+
+#[test]
 fn parse_default_download_line_ignores_percent_and_destination() {
     assert_eq!(
         parse_default_download_line("[download]  45.2% of 10.00MiB at 1.00MiB/s"),
@@ -1217,6 +1233,32 @@ fn other_download_errors_are_not_called_post_processing() {
             Some("merge")
         ),
         None
+    );
+}
+
+#[test]
+fn a_pre_download_thumbnail_step_is_not_used_as_the_failure_step() {
+    let line = "[ThumbnailsConvertor] Not converting thumbnail \"/tmp/a.jpg\"; it is already jpg";
+    assert_eq!(
+        super::postprocess_step_name_after_download(line, false),
+        None
+    );
+    assert_eq!(
+        super::postprocess_step_name_after_download(line, true),
+        Some("convert_thumbnail")
+    );
+}
+
+#[test]
+fn a_post_download_merge_step_remains_available_for_failure_diagnostics() {
+    let line = "[Merger] Merging formats into \"a.mp4\"";
+    assert_eq!(
+        super::postprocess_step_name_after_download(line, false),
+        None
+    );
+    assert_eq!(
+        super::postprocess_step_name_after_download(line, true),
+        Some("merge")
     );
 }
 

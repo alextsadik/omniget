@@ -1265,7 +1265,7 @@ pub(super) fn spawn_stdout_reader(
             if let Some(id) = log_id {
                 log_hook::emit_log(id, &line);
             }
-            if let Some(step) = postprocess_step_name(&line) {
+            if let Some(step) = postprocess_step_name_after_download(&line, download_started) {
                 if let Ok(mut current) = last_step.lock() {
                     *current = Some(step);
                 }
@@ -1411,6 +1411,9 @@ pub(super) fn spawn_stdout_reader(
                     }
                 }
             } else if line.trim_start().starts_with("download:") || line.contains("[download]") {
+                if parse_default_download_percent_line(&line).is_some() {
+                    download_started = true;
+                }
                 let dl = parse_downloaded_bytes_line(&line)
                     .or_else(|| parse_default_download_line(&line).map(|(d, _)| d as u64));
                 let speed = parse_speed_line(&line)

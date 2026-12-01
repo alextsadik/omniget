@@ -404,6 +404,17 @@ pub(super) fn postprocess_phase_after_download(
     }
 }
 
+pub(super) fn postprocess_step_name_after_download(
+    line: &str,
+    download_started: bool,
+) -> Option<&'static str> {
+    if download_started {
+        postprocess_step_name(line)
+    } else {
+        None
+    }
+}
+
 pub(super) fn postprocess_step_name(line: &str) -> Option<&'static str> {
     let t = line.trim_start();
     const STEPS: &[(&str, &str)] = &[
@@ -480,6 +491,15 @@ pub(super) fn parse_size_token(token: &str) -> Option<f64> {
         _ => return None,
     };
     Some(value * mult)
+}
+
+pub(super) fn parse_default_download_percent_line(line: &str) -> Option<f64> {
+    let body = line.split("[download]").nth(1)?.trim();
+    let percent = body.split_whitespace().next()?.strip_suffix('%')?;
+    percent
+        .parse::<f64>()
+        .ok()
+        .filter(|value| (0.0..=100.0).contains(value))
 }
 
 pub(super) fn parse_default_download_line(line: &str) -> Option<(f64, f64)> {

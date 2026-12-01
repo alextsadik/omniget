@@ -298,6 +298,10 @@ async fn queue(
     if items.is_empty() {
         return 0;
     }
+    let Some(work_lease) = host::acquire_work_lease() else {
+        tracing::debug!("[telegram-watch] skipping auto-save because app is closing");
+        return 0;
+    };
     items.reverse();
     let root = rule.root();
     let planned: Vec<batch::Planned> = items
@@ -329,6 +333,7 @@ async fn queue(
         super::concurrent_downloads(),
         true,
         rule.dedupe(),
+        work_lease,
     )
     .await;
     let id = rule.id.clone();

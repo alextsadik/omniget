@@ -377,16 +377,7 @@ fn refresh_tooltip(app: &AppHandle) {
 }
 
 fn try_compute_total_active(app: &AppHandle) -> Option<u32> {
-    let state = app.state::<crate::AppState>();
-    let queue_count = state.download_queue.try_lock().ok()?.active_count();
-    let tg_count = state
-        .active_generic_downloads
-        .try_lock()
-        .ok()?
-        .values()
-        .filter(|(key, _)| key.starts_with("tg-batch:"))
-        .count() as u32;
-    Some(queue_count + tg_count)
+    Some(app.state::<crate::AppState>().work_lifecycle.active_count() as u32)
 }
 
 pub fn compute_total_active(app: &AppHandle) -> u32 {
@@ -394,10 +385,6 @@ pub fn compute_total_active(app: &AppHandle) -> u32 {
         try_compute_total_active(app).unwrap_or_else(|| LAST_ACTIVE.load(Ordering::Relaxed));
     LAST_ACTIVE.store(total, Ordering::Relaxed);
     total
-}
-
-fn should_exit_without_confirmation(active: Option<u32>) -> bool {
-    active == Some(0)
 }
 
 fn active_label(count: u32) -> String {
@@ -442,26 +429,81 @@ pub fn show_window(app: &AppHandle) {
     }
 }
 
+fn is_due_queued(
+    platform: &str,
+    status: &crate::core::queue::QueueStatus,
+    scheduled_at_ms: Option<u64>,
+    now: u64,
+) -> bool {
+    platform != "telegram"
+        && *status == crate::core::queue::QueueStatus::Queued
+        && scheduled_at_ms.map(|at| now >= at).unwrap_or(true)
+}
+
+fn due_queued_count(queue: &crate::core::queue::DownloadQueue, now: u64) -> usize {
+    queue
+        .items
+        .iter()
+        .filter(|item| is_due_queued(&item.platform, &item.status, item.scheduled_at_ms, now))
+        .count()
+}
+
 pub fn request_quit(app: &AppHandle) {
-    let active = try_compute_total_active(app);
-    if should_exit_without_confirmation(active) {
-        app.exit(0);
-        return;
-    }
+    let state = app.state::<crate::AppState>();
+    let active = if let Ok(queue) = state.download_queue.try_lock() {
+        let queued = due_queued_count(&queue, crate::core::queue::now_ms());
+        if queued > 0 {
+            Some((state.work_lifecycle.active_count() + queued).min(u32::MAX as usize) as u32)
+        } else {
+            match state.work_lifecycle.try_begin_closing_if_idle() {
+                crate::core::work_lifecycle::CloseDecision::Started
+                | crate::core::work_lifecycle::CloseDecision::AlreadyClosing => {
+                    app.exit(0);
+                    return;
+                }
+                crate::core::work_lifecycle::CloseDecision::Busy(count) => {
+                    Some(count.min(u32::MAX as usize) as u32)
+                }
+            }
+        }
+    } else {
+        // Queue admission may be in flight. Do not close while its state is unknown.
+        None
+    };
     show_window(app);
     let _ = app.emit("exit-confirm-required", active);
 }
 
 #[cfg(test)]
 mod lifecycle_tests {
-    use super::should_exit_without_confirmation;
+    use super::is_due_queued;
+    use crate::core::queue::QueueStatus;
 
     #[test]
-    fn quit_is_immediate_only_when_zero_active_downloads_are_confirmed() {
-        assert!(should_exit_without_confirmation(Some(0)));
-        assert!(!should_exit_without_confirmation(Some(1)));
-        assert!(!should_exit_without_confirmation(Some(12)));
-        assert!(!should_exit_without_confirmation(None));
+    fn due_queued_work_blocks_immediate_quit_but_future_and_paused_work_do_not() {
+        assert!(is_due_queued("youtube", &QueueStatus::Queued, None, 100));
+        assert!(is_due_queued(
+            "generic",
+            &QueueStatus::Queued,
+            Some(100),
+            100
+        ));
+        assert!(!is_due_queued(
+            "youtube",
+            &QueueStatus::Queued,
+            Some(101),
+            100
+        ));
+        assert!(!is_due_queued("generic", &QueueStatus::Paused, None, 100));
+        assert!(!is_due_queued("generic", &QueueStatus::Active, None, 100));
+        assert!(!is_due_queued(
+            "generic",
+            &QueueStatus::Complete { success: true },
+            None,
+            100
+        ));
+        // Telegram work is counted by its WorkLease, not by the UI mirror row.
+        assert!(!is_due_queued("telegram", &QueueStatus::Queued, None, 100));
     }
 }
 

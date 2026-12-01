@@ -547,6 +547,9 @@ pub async fn download_from_url_with_args(
 
     let state_to_emit = {
         let mut q = download_queue.lock().await;
+        if !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".to_string());
+        }
         if q.has_url(&url) {
             tracing::debug!("[perf] download_from_url took {:?}", _timer_start.elapsed());
             return Err("Download already in progress for this URL".to_string());
@@ -634,6 +637,9 @@ pub async fn download_with_custom_args(
 
     let state_to_emit = {
         let mut q = download_queue.lock().await;
+        if !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".to_string());
+        }
         if q.has_url(&url) {
             return Err("Download already in progress for this URL".to_string());
         }
@@ -761,6 +767,9 @@ pub async fn resume_download(
 ) -> Result<String, String> {
     let (state_to_emit, torrent_id) = {
         let mut q = state.download_queue.lock().await;
+        if !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".to_string());
+        }
         if q.resume(download_id) {
             let tid = q
                 .items
@@ -796,6 +805,9 @@ pub async fn retry_download(
 ) -> Result<String, String> {
     let state_to_emit = {
         let mut q = state.download_queue.lock().await;
+        if !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".to_string());
+        }
         let result = q.retry(download_id);
         (result, q.get_state())
     };
@@ -989,6 +1001,9 @@ pub async fn retry_download_with_command(
     }
     let state_to_emit = {
         let mut q = state.download_queue.lock().await;
+        if !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".to_string());
+        }
         if let Err(e) = q.retry_with_command(download_id, argv) {
             if e == queue::LINK_EXPIRED_MESSAGE {
                 let s = q.get_state();
@@ -1185,11 +1200,11 @@ fn queue_policy_into(q: &mut queue::DownloadQueue, settings: &AppSettings) {
 pub fn apply_queue_policy(app: &tauri::AppHandle, settings: &AppSettings) {
     use tauri::Manager;
     let queue = app.state::<AppState>().download_queue.clone();
-    let active = tauri::async_runtime::block_on(async {
+    tauri::async_runtime::block_on(async {
         let mut q = queue.lock().await;
         queue_policy_into(&mut q, settings);
-        q.active_count()
     });
+    let active = app.state::<AppState>().work_lifecycle.active_count();
     if !settings.advanced.prevent_sleep {
         crate::core::awake::sync(false);
     } else if active > 0 {
@@ -1246,6 +1261,9 @@ pub async fn resume_all_downloads(
 ) -> Result<u32, String> {
     let (state_to_emit, count, resumed_torrents) = {
         let mut q = state.download_queue.lock().await;
+        if !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".to_string());
+        }
         let resumed = q.resume_all();
         let n = resumed.len() as u32;
         let torrents: Vec<usize> = resumed.iter().filter_map(|(_, tid)| *tid).collect();

@@ -93,6 +93,7 @@ pub async fn start(
     concurrent: usize,
     skip_same: bool,
     dedupe: bool,
+    work_lease: Box<dyn super::super::host::WorkLeaseGuard>,
 ) -> (u64, JoinHandle<Outcome>) {
     dedupe_paths(&mut items);
     let batch_id = events::next_id();
@@ -105,6 +106,7 @@ pub async fn start(
     let total_bytes: u64 = items.iter().map(|i| i.file_size).sum();
 
     let join = tokio::spawn(async move {
+        let _work_lease = work_lease;
         let mut agg = DownloadReporter::new(
             batch_id,
             &title,

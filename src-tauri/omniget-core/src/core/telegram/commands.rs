@@ -284,6 +284,17 @@ async fn dispatch_inner(
     let eng = client::engine();
     let session = eng.session.clone();
     let active = eng.active.clone();
+    let mut work_lease = if matches!(
+        command.as_str(),
+        "telegram_download_media"
+            | "telegram_download_batch"
+            | "telegram_download_links"
+            | "telegram_download_chat"
+    ) {
+        Some(host::acquire_work_lease().ok_or_else(|| "APP_CLOSING".to_string())?)
+    } else {
+        None
+    };
     let fix_ext = client::fix_file_extensions();
     let concurrent = client::concurrent_downloads();
     if !OFFLINE_COMMANDS.contains(&command.as_str()) {
@@ -672,7 +683,9 @@ async fn dispatch_inner(
             }
 
             let file_name_clone = file_name.clone();
+            let work_lease = work_lease.take().ok_or("WORK_LEASE_MISSING")?;
             tokio::spawn(async move {
+                let _work_lease = work_lease;
                 let claim = client::template::claim_unique_path(&output_path);
                 let output_path = claim.path().to_path_buf();
                 let mut rep = DownloadReporter::new(
@@ -831,8 +844,10 @@ async fn dispatch_inner(
                 Some(output_dir.clone()),
             );
             agg.progress(0.0);
+            let work_lease = work_lease.take().ok_or("WORK_LEASE_MISSING")?;
 
             tokio::spawn(async move {
+                let _work_lease = work_lease;
                 let agg = Arc::new(tokio::sync::Mutex::new(agg));
                 let sem = Arc::new(Semaphore::new(concurrent));
                 let counters = Arc::new(BatchCounters::default());
@@ -1385,6 +1400,7 @@ async fn dispatch_inner(
                         concurrent,
                         true,
                         false,
+                        work_lease.take().ok_or("WORK_LEASE_MISSING")?,
                     )
                     .await
                     .0
@@ -1397,6 +1413,7 @@ async fn dispatch_inner(
                         output_dir.clone(),
                         concurrent,
                         title,
+                        work_lease.take().ok_or("WORK_LEASE_MISSING")?,
                     )
                     .await
                 }
@@ -1636,6 +1653,7 @@ async fn dispatch_inner(
                 concurrent,
                 plan.skip_same,
                 plan.dedupe,
+                work_lease.take().ok_or("WORK_LEASE_MISSING")?,
             )
             .await;
             Ok(json!({

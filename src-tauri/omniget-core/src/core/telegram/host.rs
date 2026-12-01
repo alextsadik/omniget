@@ -1,8 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+pub trait WorkLeaseGuard: Send + Sync {}
+
+impl<T: Send + Sync> WorkLeaseGuard for T {}
+
+struct NoopWorkLease;
+
 pub trait TelegramHost: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
+    fn acquire_work_lease(&self) -> Option<Box<dyn WorkLeaseGuard>>;
     fn data_dir(&self) -> PathBuf;
     fn settings(&self) -> serde_json::Value;
     fn save_settings(&self, settings: serde_json::Value);
@@ -17,6 +24,13 @@ pub fn install(host: Arc<dyn TelegramHost>) {
 
 pub fn get() -> Option<Arc<dyn TelegramHost>> {
     HOST.get().cloned()
+}
+
+pub fn acquire_work_lease() -> Option<Box<dyn WorkLeaseGuard>> {
+    match get() {
+        Some(host) => host.acquire_work_lease(),
+        None => Some(Box::new(NoopWorkLease)),
+    }
 }
 
 fn resolved_dir() -> Option<PathBuf> {

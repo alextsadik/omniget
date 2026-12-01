@@ -18,6 +18,7 @@
   "confirm_close": {
     "title": "Downloads in progress",
     "message": "You have {{count}} active download(s). Closing now will cancel them.",
+    "message_unknown": "The active download count could not be verified. Closing now may cancel downloads.",
     "cancel": "Keep running",
     "confirm": "Close anyway"
   },

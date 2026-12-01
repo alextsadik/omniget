@@ -376,25 +376,28 @@ fn refresh_tooltip(app: &AppHandle) {
     let _ = tray.set_tooltip(Some(&with_awake(tooltip)));
 }
 
-pub fn compute_total_active(app: &AppHandle) -> u32 {
+fn try_compute_total_active(app: &AppHandle) -> Option<u32> {
     let state = app.state::<crate::AppState>();
+    let queue_count = state.download_queue.try_lock().ok()?.active_count();
+    let tg_count = state
+        .active_generic_downloads
+        .try_lock()
+        .ok()?
+        .values()
+        .filter(|(key, _)| key.starts_with("tg-batch:"))
+        .count() as u32;
+    Some(queue_count + tg_count)
+}
 
-    let queue_count = match state.download_queue.try_lock() {
-        Ok(q) => q.active_count(),
-        Err(_) => return LAST_ACTIVE.load(Ordering::Relaxed),
-    };
-
-    let tg_count = match state.active_generic_downloads.try_lock() {
-        Ok(active) => active
-            .values()
-            .filter(|(key, _)| key.starts_with("tg-batch:"))
-            .count() as u32,
-        Err(_) => return LAST_ACTIVE.load(Ordering::Relaxed),
-    };
-
-    let total = queue_count + tg_count;
+pub fn compute_total_active(app: &AppHandle) -> u32 {
+    let total =
+        try_compute_total_active(app).unwrap_or_else(|| LAST_ACTIVE.load(Ordering::Relaxed));
     LAST_ACTIVE.store(total, Ordering::Relaxed);
     total
+}
+
+fn should_exit_without_confirmation(active: Option<u32>) -> bool {
+    active == Some(0)
 }
 
 fn active_label(count: u32) -> String {
@@ -440,13 +443,26 @@ pub fn show_window(app: &AppHandle) {
 }
 
 pub fn request_quit(app: &AppHandle) {
-    let active = compute_total_active(app);
-    if active == 0 {
+    let active = try_compute_total_active(app);
+    if should_exit_without_confirmation(active) {
         app.exit(0);
         return;
     }
     show_window(app);
     let _ = app.emit("exit-confirm-required", active);
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::should_exit_without_confirmation;
+
+    #[test]
+    fn quit_is_immediate_only_when_zero_active_downloads_are_confirmed() {
+        assert!(should_exit_without_confirmation(Some(0)));
+        assert!(!should_exit_without_confirmation(Some(1)));
+        assert!(!should_exit_without_confirmation(Some(12)));
+        assert!(!should_exit_without_confirmation(None));
+    }
 }
 
 fn glyph(ch: char) -> [[bool; 3]; 5] {

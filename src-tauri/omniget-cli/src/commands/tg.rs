@@ -272,6 +272,11 @@ async fn backend(local: bool, json_out: bool) -> anyhow::Result<Backend> {
     Ok(Backend::Local(tracker))
 }
 
+// The CLI process itself owns the lifetime of its Telegram operation. Unlike the
+// desktop host, it has no application shutdown gate to consult, but it must still
+// provide a guard so shared Telegram commands can retain work for their full scope.
+struct CliWorkLease;
+
 struct CliHost {
     prefs: Mutex<Value>,
     default_out: PathBuf,
@@ -313,6 +318,12 @@ impl CliHost {
 impl host::TelegramHost for CliHost {
     fn emit(&self, event: &str, payload: Value) {
         self.tracker.send(event, payload);
+    }
+
+    fn acquire_work_lease(&self) -> Option<Box<dyn host::WorkLeaseGuard>> {
+        // The CLI cannot be closed by the desktop tray lifecycle; the command
+        // future keeps the process alive until the Telegram operation completes.
+        Some(Box::new(CliWorkLease))
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -1318,4 +1329,17 @@ pub async fn execute(cmd: TgCommand, local: bool, json_out: bool) -> anyhow::Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniget_core::core::telegram::host::TelegramHost;
+
+    #[test]
+    fn cli_host_provides_work_leases_for_shared_telegram_commands() {
+        let host = CliHost::new(Value::Null, Arc::new(Tracker::new(true)));
+
+        assert!(host.acquire_work_lease().is_some());
+    }
 }

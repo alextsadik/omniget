@@ -474,39 +474,6 @@ pub fn request_quit(app: &AppHandle) {
     let _ = app.emit("exit-confirm-required", active);
 }
 
-#[cfg(test)]
-mod lifecycle_tests {
-    use super::is_due_queued;
-    use crate::core::queue::QueueStatus;
-
-    #[test]
-    fn due_queued_work_blocks_immediate_quit_but_future_and_paused_work_do_not() {
-        assert!(is_due_queued("youtube", &QueueStatus::Queued, None, 100));
-        assert!(is_due_queued(
-            "generic",
-            &QueueStatus::Queued,
-            Some(100),
-            100
-        ));
-        assert!(!is_due_queued(
-            "youtube",
-            &QueueStatus::Queued,
-            Some(101),
-            100
-        ));
-        assert!(!is_due_queued("generic", &QueueStatus::Paused, None, 100));
-        assert!(!is_due_queued("generic", &QueueStatus::Active, None, 100));
-        assert!(!is_due_queued(
-            "generic",
-            &QueueStatus::Complete { success: true },
-            None,
-            100
-        ));
-        // Telegram work is counted by its WorkLease, not by the UI mirror row.
-        assert!(!is_due_queued("telegram", &QueueStatus::Queued, None, 100));
-    }
-}
-
 fn glyph(ch: char) -> [[bool; 3]; 5] {
     match ch {
         '0' => [
@@ -812,5 +779,38 @@ pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f6
             };
             let _ = window.set_badge_count(badge_count);
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::is_due_queued;
+    use crate::core::queue::QueueStatus;
+
+    #[test]
+    fn due_queued_work_blocks_immediate_quit_but_future_and_paused_work_do_not() {
+        assert!(is_due_queued("youtube", &QueueStatus::Queued, None, 100));
+        assert!(is_due_queued(
+            "generic",
+            &QueueStatus::Queued,
+            Some(100),
+            100
+        ));
+        assert!(!is_due_queued(
+            "youtube",
+            &QueueStatus::Queued,
+            Some(101),
+            100
+        ));
+        assert!(!is_due_queued("generic", &QueueStatus::Paused, None, 100));
+        assert!(!is_due_queued("generic", &QueueStatus::Active, None, 100));
+        assert!(!is_due_queued(
+            "generic",
+            &QueueStatus::Complete { success: true },
+            None,
+            100
+        ));
+        // Telegram work is counted by its WorkLease, not by the UI mirror row.
+        assert!(!is_due_queued("telegram", &QueueStatus::Queued, None, 100));
     }
 }

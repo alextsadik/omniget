@@ -44,7 +44,7 @@ jobs:
         run: |
           all='["ubuntu-22.04","windows-latest","macos-latest"]'
           linux='["ubuntu-22.04"]'
-          pattern='(^|/)Cargo\.(toml|lock)$|^package\.json$|^pnpm-lock\.yaml$|^rust-toolchain\.toml$|^src-tauri/(tauri[^/]*\.conf\.json|build\.rs|Entitlements\.plist|Info\.plist|capabilities/)|^\.github/workflows/(ci|release)\.yml$'
+          pattern='(^|/)Cargo\.(toml|lock)$|^package\.json$|^package-lock\.json$|^pnpm-lock\.yaml$|^rust-toolchain\.toml$|^src-tauri/(tauri[^/]*\.conf\.json|build\.rs|Entitlements\.plist|Info\.plist|capabilities/)|^\.github/workflows/(ci|release)\.yml$'
           if [ "$EVENT" = "workflow_dispatch" ]; then
             [ "$ALL" = "true" ] && pick="$all" || pick="$linux"
           else

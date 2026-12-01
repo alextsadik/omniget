@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,7 +29,8 @@ and writes SHA256SUMS and latest.json there. Nothing is published.
   --sign-dir <dir>    folder shared by the stages (default: signpath)
 
 The updater key is TAURI_SIGNING_PRIVATE_KEY or ~/.tauri/omniget-updater.key; its password is
-TAURI_SIGNING_PRIVATE_KEY_PASSWORD or the Keychain item "omniget-updater".`;
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD or the Keychain item "omniget-updater". Apple notarization uses
+APPLE_KEYCHAIN_PROFILE or APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH.`;
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
@@ -153,11 +154,11 @@ function buildCli() {
 }
 
 function notaryCredentials() {
+  if (env.APPLE_KEYCHAIN_PROFILE) {
+    return ["--keychain-profile", env.APPLE_KEYCHAIN_PROFILE];
+  }
   if (env.APPLE_API_KEY && env.APPLE_API_ISSUER && env.APPLE_API_KEY_PATH) {
     return ["--key", env.APPLE_API_KEY_PATH, "--key-id", env.APPLE_API_KEY, "--issuer", env.APPLE_API_ISSUER];
-  }
-  if (env.APPLE_ID && env.APPLE_PASSWORD && env.APPLE_TEAM_ID) {
-    return ["--apple-id", env.APPLE_ID, "--password", env.APPLE_PASSWORD, "--team-id", env.APPLE_TEAM_ID];
   }
   return null;
 }
@@ -166,22 +167,40 @@ function signMacBinaries(files) {
   for (const f of files) run("codesign", ["--force", "--options", "runtime", "--timestamp", "--sign", env.APPLE_SIGNING_IDENTITY, f]);
   const credentials = notaryCredentials();
   if (!credentials) {
-    console.warn("warning: no notarization credentials (APPLE_API_* or APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID); the CLI is signed but not notarized");
+    console.warn("warning: no notarization credentials (APPLE_KEYCHAIN_PROFILE or APPLE_API_*); the CLI is signed but not notarized");
     return;
   }
-  const zip = join(cargoTarget, `omniget-cli-${version}-notarize.zip`);
-  rmSync(zip, { force: true });
-  run("zip", ["-j", "-q", zip, ...files]);
-  console.log(`$ xcrun notarytool submit ${basename(zip)} --wait`);
-  const r = spawnSync("xcrun", ["notarytool", "submit", zip, "--wait", "--output-format", "json", ...credentials], { cwd: root, encoding: "utf8" });
-  rmSync(zip, { force: true });
+  const tempDir = mkdtempSync(join(tmpdir(), "omniget-cli-notarize-"));
+  const zip = join(tempDir, `omniget-cli-${version}.zip`);
+  let r;
+  let zipError;
+  try {
+    const zipped = spawnSync("zip", ["-j", "-q", zip, ...files], { cwd: root, stdio: "inherit" });
+    if (zipped.error) {
+      zipError = `could not start zip: ${zipped.error.message}`;
+    } else if (zipped.status !== 0) {
+      const result = zipped.status ?? `signal ${zipped.signal ?? "unknown"}`;
+      zipError = `could not create notarization archive (zip exited with ${result})`;
+    } else {
+      console.log(`$ xcrun notarytool submit ${basename(zip)} --wait`);
+      r = spawnSync("xcrun", ["notarytool", "submit", zip, "--wait", "--output-format", "json", ...credentials], { cwd: root, encoding: "utf8" });
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+  if (zipError) fail(zipError);
+  if (r.error) fail(`could not start xcrun notarytool: ${r.error.message}`);
   let status;
   try {
-    status = JSON.parse(r.stdout).status;
+    status = JSON.parse(r.stdout ?? "").status;
   } catch {
     status = undefined;
   }
-  if (r.status !== 0 || status !== "Accepted") fail(`notarization of the CLI ended as ${status ?? "unknown"}: ${(r.stderr || r.stdout).trim().slice(0, 600)}`);
+  const result = r.status ?? `signal ${r.signal ?? "unknown"}`;
+  const details = (r.stderr || r.stdout || "").trim().slice(0, 600);
+  if (r.status !== 0 || status !== "Accepted") {
+    fail(`notarization of the CLI ended as ${status ?? result}: ${details || "no diagnostic output"}`);
+  }
   console.log("  notarized: Accepted");
 }
 

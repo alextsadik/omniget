@@ -1318,6 +1318,7 @@ struct ActiveJobSlot {
     app: tauri::AppHandle,
     queue: Arc<tokio::sync::Mutex<DownloadQueue>>,
     item_id: u64,
+    _lease: Option<crate::core::work_lifecycle::WorkLease>,
     armed: bool,
 }
 
@@ -1326,11 +1327,13 @@ impl ActiveJobSlot {
         app: tauri::AppHandle,
         queue: Arc<tokio::sync::Mutex<DownloadQueue>>,
         item_id: u64,
+        lease: crate::core::work_lifecycle::WorkLease,
     ) -> Self {
         Self {
             app,
             queue,
             item_id,
+            _lease: Some(lease),
             armed: true,
         }
     }
@@ -1348,7 +1351,9 @@ impl Drop for ActiveJobSlot {
         let app = self.app.clone();
         let queue = self.queue.clone();
         let item_id = self.item_id;
+        let lease = self._lease.take();
         tokio::spawn(async move {
+            let _lease = lease;
             let state = {
                 let mut q = queue.lock().await;
                 let still_active = q
@@ -1383,10 +1388,11 @@ pub fn spawn_download(
     app: tauri::AppHandle,
     queue: Arc<tokio::sync::Mutex<DownloadQueue>>,
     item_id: u64,
+    lease: crate::core::work_lifecycle::WorkLease,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    let slot = ActiveJobSlot::new(app.clone(), queue.clone(), item_id, lease);
     Box::pin(async move {
         let _timer_start = std::time::Instant::now();
-        let slot = ActiveJobSlot::new(app.clone(), queue.clone(), item_id);
         let _power_hold = omniget_core::core::washmybelly::power::auto_hold_begin("download");
         let external_attempt = {
             let q = queue.lock().await;
@@ -2714,26 +2720,48 @@ pub async fn prefetch_info_with_emit(
 
 pub async fn try_start_next(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex<DownloadQueue>>) {
     let _timer_start = std::time::Instant::now();
-    let (next_ids, stagger, state_to_emit) = {
+    let lifecycle = app.state::<crate::AppState>().work_lifecycle.clone();
+    let (jobs, state_to_emit) = {
         let mut q = queue.lock().await;
         let ids = q.next_queued_ids();
-        for nid in &ids {
-            q.mark_active(*nid);
+        let batch_size = ids.len();
+        let mut cumulative_delay_ms = 0u64;
+        let mut admitted = Vec::with_capacity(batch_size);
+        for (index, nid) in ids.into_iter().enumerate() {
+            let Some(lease) = lifecycle.try_acquire() else {
+                break;
+            };
+            q.mark_active(nid);
+            if index > 0 {
+                let item_platform = q
+                    .items
+                    .iter()
+                    .find(|item| item.id == nid)
+                    .map(|item| item.platform.as_str());
+                let delay_ms = if item_platform == Some("youtube") {
+                    2000
+                } else if batch_size > 3 {
+                    q.stagger_delay_ms.max(1000)
+                } else {
+                    q.stagger_delay_ms
+                };
+                cumulative_delay_ms = cumulative_delay_ms.saturating_add(delay_ms);
+            }
+            admitted.push((nid, lease, cumulative_delay_ms));
         }
-        let state = if !ids.is_empty() {
+        let state = if !admitted.is_empty() {
             Some(q.get_state())
         } else {
             None
         };
-        (ids, q.stagger_delay_ms, state)
+        (admitted, state)
     };
 
     if let Some(state) = state_to_emit {
         emit_queue_state_from_state(&app, state);
     }
 
-    let batch_size = next_ids.len();
-    for (i, nid) in next_ids.into_iter().enumerate() {
+    for (nid, lease, delay_ms) in jobs {
         let _ = app.emit(
             "queue-item-progress",
             &QueueItemProgress {
@@ -2750,29 +2778,16 @@ pub async fn try_start_next(app: tauri::AppHandle, queue: Arc<tokio::sync::Mutex
             },
         );
 
-        if i > 0 {
-            let item_platform = {
-                let q = queue.lock().await;
-                q.items
-                    .iter()
-                    .find(|item| item.id == nid)
-                    .map(|item| item.platform.clone())
-            };
-            let delay_ms = if item_platform.as_deref() == Some("youtube") {
-                2000
-            } else if batch_size > 3 {
-                stagger.max(1000)
-            } else {
-                stagger
-            };
-            if delay_ms > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            }
-        }
         let app_c = app.clone();
         let queue_c = queue.clone();
         tokio::spawn(async move {
-            spawn_download(app_c, queue_c, nid).await;
+            // Construct the guard before the stagger wait so cancellation during
+            // the delay still finalizes the queue item and releases its lease.
+            let download = spawn_download(app_c, queue_c, nid, lease);
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            download.await;
         });
     }
     tracing::debug!("[perf] try_start_next took {:?}", _timer_start.elapsed());

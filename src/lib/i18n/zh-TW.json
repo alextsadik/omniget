@@ -18,6 +18,7 @@
   "confirm_close": {
     "title": "下載進行中",
     "message": "您有 {{count}} 個進行中的下載。立即關閉將會取消它們。",
+    "message_unknown": "無法確認目前作用中下載的數量。此時關閉應用程式可能會取消下載。",
     "cancel": "繼續執行",
     "confirm": "仍然關閉"
   },

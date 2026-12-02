@@ -235,10 +235,9 @@ fn desktop_bilibili_slug_has_session_cookie(slug: &str) -> bool {
 
 pub struct AppState {
     pub active_downloads: Arc<tokio::sync::Mutex<HashMap<u64, CancellationToken>>>,
-    pub active_generic_downloads:
-        Arc<tokio::sync::Mutex<HashMap<u64, (String, CancellationToken)>>>,
     pub registry: core::registry::PlatformRegistry,
     pub download_queue: Arc<tokio::sync::Mutex<core::queue::DownloadQueue>>,
+    pub work_lifecycle: core::work_lifecycle::WorkLifecycleGate,
     pub torrent_session: Arc<tokio::sync::Mutex<Option<Arc<librqbit::Session>>>>,
     pub active_p2p_sends: ActiveP2pSends,
     pub frontend_ready: Arc<tokio::sync::Mutex<bool>>,
@@ -308,9 +307,9 @@ pub fn run() {
 
     let state = AppState {
         active_downloads: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-        active_generic_downloads: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         registry,
         download_queue: Arc::new(tokio::sync::Mutex::new(core::queue::DownloadQueue::new(2))),
+        work_lifecycle: core::work_lifecycle::WorkLifecycleGate::new(),
         torrent_session,
         active_p2p_sends: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         frontend_ready: Arc::new(tokio::sync::Mutex::new(false)),
@@ -892,6 +891,10 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = &event {
+                app_handle
+                    .state::<AppState>()
+                    .work_lifecycle
+                    .begin_closing();
                 omniget_core::core::washmybelly::game::shutdown();
                 omniget_core::core::telegram::net::mihomo::shutdown();
                 crate::mcp::tunnel::shutdown();

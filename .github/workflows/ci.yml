@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       all_platforms:
-        description: 'Also run on Windows and macOS'
+        description: 'Also run on Windows (macOS is tested in a separate workflow)'
         type: boolean
         default: true
 
@@ -42,9 +42,9 @@ jobs:
           ALL: ${{ inputs.all_platforms }}
           BEFORE: ${{ github.event.before }}
         run: |
-          all='["ubuntu-22.04","windows-latest","macos-latest"]'
+          all='["ubuntu-22.04","windows-latest"]'
           linux='["ubuntu-22.04"]'
-          pattern='(^|/)Cargo\.(toml|lock)$|^package\.json$|^pnpm-lock\.yaml$|^rust-toolchain\.toml$|^src-tauri/(tauri[^/]*\.conf\.json|build\.rs|Entitlements\.plist|Info\.plist|capabilities/)|^\.github/workflows/(ci|release)\.yml$'
+          pattern='(^|/)Cargo\.(toml|lock)$|^package\.json$|^package-lock\.json$|^pnpm-lock\.yaml$|^rust-toolchain\.toml$|^src-tauri/(tauri[^/]*\.conf\.json|build\.rs|Entitlements\.plist|Info\.plist|capabilities/)|^\.github/workflows/(ci|ci-macos|release)\.yml$'
           if [ "$EVENT" = "workflow_dispatch" ]; then
             [ "$ALL" = "true" ] && pick="$all" || pick="$linux"
           else

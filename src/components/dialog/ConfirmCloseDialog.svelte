@@ -6,12 +6,12 @@
   import { t } from "$lib/i18n";
 
   let isOpen = $state(false);
-  let activeCount = $state(0);
+  let activeCount = $state<number | null>(0);
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
-    listen<number>("exit-confirm-required", (event) => {
-      activeCount = typeof event.payload === "number" ? event.payload : 0;
+    listen<number | null>("exit-confirm-required", (event) => {
+      activeCount = typeof event.payload === "number" ? event.payload : null;
       isOpen = true;
     }).then((fn) => {
       unlisten = fn;
@@ -36,7 +36,11 @@
     {$t("confirm_close.title")}
   </h3>
   <p class="dialog-body">
-    {$t("confirm_close.message", { count: activeCount })}
+    {#if activeCount === null}
+      {$t("confirm_close.message_unknown")}
+    {:else}
+      {$t("confirm_close.message", { count: activeCount })}
+    {/if}
   </p>
   <div class="dialog-actions">
     <button type="button" class="btn btn-secondary" onclick={cancel}>

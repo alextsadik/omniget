@@ -300,6 +300,9 @@ pub async fn queue_url_with_executor(
 
     {
         let mut q = download_queue.lock().await;
+        if !app.state::<crate::AppState>().work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".into());
+        }
         if let Some((principal, _, intent)) = &external {
             crate::mcp::policy::active(principal)?;
             if intent.principal != principal.id || intent.options.url != url {

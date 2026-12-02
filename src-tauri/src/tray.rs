@@ -376,23 +376,13 @@ fn refresh_tooltip(app: &AppHandle) {
     let _ = tray.set_tooltip(Some(&with_awake(tooltip)));
 }
 
+fn try_compute_total_active(app: &AppHandle) -> Option<u32> {
+    Some(app.state::<crate::AppState>().work_lifecycle.active_count() as u32)
+}
+
 pub fn compute_total_active(app: &AppHandle) -> u32 {
-    let state = app.state::<crate::AppState>();
-
-    let queue_count = match state.download_queue.try_lock() {
-        Ok(q) => q.active_count(),
-        Err(_) => return LAST_ACTIVE.load(Ordering::Relaxed),
-    };
-
-    let tg_count = match state.active_generic_downloads.try_lock() {
-        Ok(active) => active
-            .values()
-            .filter(|(key, _)| key.starts_with("tg-batch:"))
-            .count() as u32,
-        Err(_) => return LAST_ACTIVE.load(Ordering::Relaxed),
-    };
-
-    let total = queue_count + tg_count;
+    let total =
+        try_compute_total_active(app).unwrap_or_else(|| LAST_ACTIVE.load(Ordering::Relaxed));
     LAST_ACTIVE.store(total, Ordering::Relaxed);
     total
 }
@@ -439,12 +429,47 @@ pub fn show_window(app: &AppHandle) {
     }
 }
 
+fn is_due_queued(
+    platform: &str,
+    status: &crate::core::queue::QueueStatus,
+    scheduled_at_ms: Option<u64>,
+    now: u64,
+) -> bool {
+    platform != "telegram"
+        && *status == crate::core::queue::QueueStatus::Queued
+        && scheduled_at_ms.map(|at| now >= at).unwrap_or(true)
+}
+
+fn due_queued_count(queue: &crate::core::queue::DownloadQueue, now: u64) -> usize {
+    queue
+        .items
+        .iter()
+        .filter(|item| is_due_queued(&item.platform, &item.status, item.scheduled_at_ms, now))
+        .count()
+}
+
 pub fn request_quit(app: &AppHandle) {
-    let active = compute_total_active(app);
-    if active == 0 {
-        app.exit(0);
-        return;
-    }
+    let state = app.state::<crate::AppState>();
+    let active = if let Ok(queue) = state.download_queue.try_lock() {
+        let queued = due_queued_count(&queue, crate::core::queue::now_ms());
+        if queued > 0 {
+            Some((state.work_lifecycle.active_count() + queued).min(u32::MAX as usize) as u32)
+        } else {
+            match state.work_lifecycle.try_begin_closing_if_idle() {
+                crate::core::work_lifecycle::CloseDecision::Started
+                | crate::core::work_lifecycle::CloseDecision::AlreadyClosing => {
+                    app.exit(0);
+                    return;
+                }
+                crate::core::work_lifecycle::CloseDecision::Busy(count) => {
+                    Some(count.min(u32::MAX as usize) as u32)
+                }
+            }
+        }
+    } else {
+        // Queue admission may be in flight. Do not close while its state is unknown.
+        None
+    };
     show_window(app);
     let _ = app.emit("exit-confirm-required", active);
 }
@@ -754,5 +779,38 @@ pub fn update_taskbar_badge(app: &AppHandle, active_count: u32, _avg_percent: f6
             };
             let _ = window.set_badge_count(badge_count);
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::is_due_queued;
+    use crate::core::queue::QueueStatus;
+
+    #[test]
+    fn due_queued_work_blocks_immediate_quit_but_future_and_paused_work_do_not() {
+        assert!(is_due_queued("youtube", &QueueStatus::Queued, None, 100));
+        assert!(is_due_queued(
+            "generic",
+            &QueueStatus::Queued,
+            Some(100),
+            100
+        ));
+        assert!(!is_due_queued(
+            "youtube",
+            &QueueStatus::Queued,
+            Some(101),
+            100
+        ));
+        assert!(!is_due_queued("generic", &QueueStatus::Paused, None, 100));
+        assert!(!is_due_queued("generic", &QueueStatus::Active, None, 100));
+        assert!(!is_due_queued(
+            "generic",
+            &QueueStatus::Complete { success: true },
+            None,
+            100
+        ));
+        // Telegram work is counted by its WorkLease, not by the UI mirror row.
+        assert!(!is_due_queued("telegram", &QueueStatus::Queued, None, 100));
     }
 }

@@ -33,7 +33,7 @@ impl RoadmapError {
     }
 
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Status(_))
+        matches!(self, Self::Network(_) | Self::Status(408 | 429 | 500..=599))
     }
 }
 
@@ -206,5 +206,18 @@ mod tests {
         let e = only_status(parse(FIXTURE).unwrap(), "soon").unwrap_err();
         assert_eq!(e.code(), "ROADMAP_UNKNOWN_STATUS");
         assert!(!e.retryable());
+    }
+
+    #[test]
+    fn retryable_classifies_transient_http_statuses() {
+        for status in [408, 429, 500, 501, 502, 503, 599] {
+            assert!(RoadmapError::Status(status).retryable(), "HTTP {status}");
+        }
+        for status in [400, 401, 403, 404] {
+            assert!(!RoadmapError::Status(status).retryable(), "HTTP {status}");
+        }
+        assert!(RoadmapError::Network("offline".into()).retryable());
+        assert!(!RoadmapError::TooLarge.retryable());
+        assert!(!RoadmapError::Parse("invalid".into()).retryable());
     }
 }

@@ -465,6 +465,7 @@ pub async fn download_items(
     output_dir: PathBuf,
     concurrent: usize,
     title: String,
+    work_lease: Box<dyn super::super::host::WorkLeaseGuard>,
 ) -> u64 {
     let batch_id = events::next_id();
     let cancel = CancellationToken::new();
@@ -476,6 +477,7 @@ pub async fn download_items(
     let total_bytes: u64 = items.iter().map(|i| i.file_size).sum();
 
     tokio::spawn(async move {
+        let _work_lease = work_lease;
         let mut agg = DownloadReporter::new(
             batch_id,
             &title,

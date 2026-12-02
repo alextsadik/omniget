@@ -221,6 +221,9 @@ async fn queue_control(app: &AppHandle, id: u64, action: &str) -> Result<Value, 
     let state = app.state::<crate::AppState>();
     let (changed, torrent_id) = {
         let mut q = state.download_queue.lock().await;
+        if action == "resume" && !state.work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".into());
+        }
         match action {
             "cancel" => q.cancel(id),
             "pause" => {

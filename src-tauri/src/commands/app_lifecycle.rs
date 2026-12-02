@@ -1,8 +1,11 @@
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 pub fn force_exit_app(app: AppHandle) {
+    app.state::<crate::AppState>()
+        .work_lifecycle
+        .begin_closing();
     app.exit(0);
 }
 

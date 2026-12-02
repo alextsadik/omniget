@@ -30,6 +30,18 @@ impl TelegramHost for AppHost {
         let _ = self.app.emit(event, payload);
     }
 
+    fn acquire_work_lease(
+        &self,
+    ) -> Option<Box<dyn omniget_core::core::telegram::host::WorkLeaseGuard>> {
+        self.app
+            .state::<crate::AppState>()
+            .work_lifecycle
+            .try_acquire()
+            .map(|lease| {
+                Box::new(lease) as Box<dyn omniget_core::core::telegram::host::WorkLeaseGuard>
+            })
+    }
+
     fn data_dir(&self) -> PathBuf {
         let dir = omniget_core::core::paths::app_data_dir()
             .unwrap_or_else(std::env::temp_dir)

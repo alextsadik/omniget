@@ -83,13 +83,42 @@ pub fn next_step(pending: usize, saw_work: bool, countdown: Option<u64>) -> Step
     }
 }
 
-async fn pending_downloads(app: &AppHandle) -> usize {
-    let queue = app.state::<AppState>().download_queue.clone();
-    let q = queue.lock().await;
-    q.items
-        .iter()
-        .filter(|i| matches!(i.status, QueueStatus::Queued | QueueStatus::Active))
+fn queued_non_telegram_count<'a>(items: impl Iterator<Item = (&'a QueueStatus, &'a str)>) -> usize {
+    items
+        .filter(|(status, platform)| **status == QueueStatus::Queued && *platform != "telegram")
         .count()
+}
+
+fn has_queued_work<'a>(mut items: impl Iterator<Item = &'a QueueStatus>) -> bool {
+    items.any(|status| *status == QueueStatus::Queued)
+}
+
+async fn pending_downloads(app: &AppHandle) -> usize {
+    let state = app.state::<AppState>();
+    let q = state.download_queue.lock().await;
+    let queued = queued_non_telegram_count(
+        q.items
+            .iter()
+            .map(|item| (&item.status, item.platform.as_str())),
+    );
+    queued + state.work_lifecycle.active_count()
+}
+
+async fn try_begin_closing_if_idle(app: &AppHandle, generation: u64) -> bool {
+    let state = app.state::<AppState>();
+    let q = state.download_queue.lock().await;
+    if has_queued_work(q.items.iter().map(|item| &item.status)) {
+        return false;
+    }
+    let armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
+    if GENERATION.load(Ordering::SeqCst) != generation || armed.is_some() {
+        return false;
+    }
+    matches!(
+        state.work_lifecycle.try_begin_closing_if_idle(),
+        crate::core::work_lifecycle::CloseDecision::Started
+            | crate::core::work_lifecycle::CloseDecision::AlreadyClosing
+    )
 }
 
 fn snapshot(pending: usize) -> AfterDownloadsState {
@@ -152,6 +181,20 @@ fn watch(app: AppHandle, generation: u64) {
                 }
             };
             if let Some(action) = fire {
+                if !try_begin_closing_if_idle(&app, generation).await {
+                    {
+                        let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
+                        if armed.is_none() && GENERATION.load(Ordering::SeqCst) == generation {
+                            *armed = Some(Armed {
+                                action,
+                                saw_work: true,
+                                countdown: None,
+                            });
+                        }
+                    }
+                    tokio::time::sleep(TICK).await;
+                    continue;
+                }
                 GENERATION.fetch_add(1, Ordering::SeqCst);
                 perform(&app, action);
                 return;
@@ -177,17 +220,93 @@ pub async fn after_downloads_set(
         Some(v) => Some(FinishAction::parse(v).ok_or("AFTER_DOWNLOADS_UNKNOWN_ACTION")?),
     };
     let pending = pending_downloads(&app).await;
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    {
+    let generation = {
         let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
+        if !app.state::<AppState>().work_lifecycle.is_accepting() {
+            return Err("APP_CLOSING".into());
+        }
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         *armed = parsed.map(|action| Armed {
             action,
             saw_work: pending > 0,
             countdown: None,
         });
-    }
+        generation
+    };
     if parsed.is_some() {
         watch(app, generation);
     }
     Ok(snapshot(pending))
+}
+
+#[cfg(test)]
+mod lifecycle_integration_tests {
+    use super::{has_queued_work, queued_non_telegram_count};
+    use crate::core::queue::QueueStatus;
+    use crate::core::work_lifecycle::{CloseDecision, WorkLifecycleGate};
+
+    #[test]
+    fn telegram_lease_blocks_after_downloads_until_worker_finishes() {
+        let gate = WorkLifecycleGate::new();
+        let telegram_lease = gate.try_acquire().expect("Telegram work admitted");
+        let mirrors = [(&QueueStatus::Queued, "telegram")];
+
+        // The Telegram mirror is excluded from queued counting; its lease is authoritative.
+        assert_eq!(queued_non_telegram_count(mirrors.into_iter()), 0);
+        let ordinary_queue = [(&QueueStatus::Queued, "youtube")];
+        assert_eq!(queued_non_telegram_count(ordinary_queue.into_iter()), 1);
+        assert_eq!(gate.active_count(), 1);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Busy(1));
+
+        drop(telegram_lease);
+        assert_eq!(gate.active_count(), 0);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Started);
+        assert!(gate.try_acquire().is_none());
+    }
+
+    #[test]
+    fn telegram_export_lease_blocks_closing_until_export_finishes() {
+        let gate = WorkLifecycleGate::new();
+        // The asynchronous export owns this lease, including its optional media downloads.
+        let export_lease = gate.try_acquire().expect("Telegram export admitted");
+
+        assert_eq!(gate.active_count(), 1);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Busy(1));
+
+        drop(export_lease);
+        assert_eq!(gate.active_count(), 0);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Started);
+    }
+
+    #[test]
+    fn queued_work_prevents_after_downloads_closing_even_when_no_worker_has_started() {
+        let gate = WorkLifecycleGate::new();
+        let statuses = [
+            QueueStatus::Queued,
+            QueueStatus::Paused,
+            QueueStatus::Active,
+        ];
+
+        assert!(has_queued_work(statuses.iter()));
+        assert_eq!(gate.active_count(), 0);
+        // The production watcher returns before closing while any queued item remains.
+        assert!(gate.is_accepting());
+
+        let settled = [QueueStatus::Paused, QueueStatus::Active];
+        assert!(!has_queued_work(settled.iter()));
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Started);
+    }
+
+    #[test]
+    fn normal_worker_lease_blocks_close_through_post_processing() {
+        let gate = WorkLifecycleGate::new();
+        let worker_lease = gate.try_acquire().expect("normal work admitted");
+
+        // The same lease remains held after the download phase, during post-processing.
+        assert_eq!(gate.active_count(), 1);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Busy(1));
+
+        drop(worker_lease);
+        assert_eq!(gate.try_begin_closing_if_idle(), CloseDecision::Started);
+    }
 }
